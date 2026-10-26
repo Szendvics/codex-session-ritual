@@ -73,6 +73,8 @@ Autosave retries transient discovery and metadata errors on the next tick.
 Resuming with an explicit session ID avoids this timestamp-based fallback at startup.
 Old timestamp-derived cache entries are rechecked on upgrade. Ambiguous startup
 records are rejected rather than assigned to whichever process is scanned first.
+When available, discovery reads the timestamp of Codex's already-open startup
+file to avoid clock-adjustment drift in Linux process times; it creates no new lock.
 
 Known daemon limitation: `/resume` or `/new` inside an existing Codex process can
 leave the launch/cached identity stale. The shared daemon does not expose a reliable

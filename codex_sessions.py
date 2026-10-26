@@ -224,7 +224,7 @@ def cached_session_id(records: list[dict[str, object]], pid: int, process_start:
             isinstance(record, dict)
             and record.get("pid") == pid
             and record.get("process_start") == process_start
-            and record.get("identity_version") == 3
+            and record.get("identity_version") == 4
             and isinstance(record.get("id"), str)
         ):
             return record["id"]
@@ -263,6 +263,7 @@ def discover_wsl_sessions() -> list[dict[str, object]]:
                 continue
             stat_fields = (process / "stat").read_text().rsplit(")", 1)[1].split()
             started_ticks = int(stat_fields[19])
+            started_at = booted_at + started_ticks / clock_ticks
             process_starts[int(process.name)] = f"{boot_id}:{started_ticks}"
             descriptors = list((process / "fd").iterdir())
         except (OSError, ValueError, IndexError):
@@ -272,6 +273,12 @@ def discover_wsl_sessions() -> list[dict[str, object]]:
         for descriptor in descriptors:
             try:
                 target = os.readlink(descriptor)
+                target_path = Path(target)
+                if (target_path.name == ".lock"
+                        and target_path.parent.name.startswith("codex-arg0")
+                        and target_path.parent.parent == codex_home / "tmp" / "arg0"):
+                    # Codex creates this at startup; uptime conversion drifts after clock adjustments.
+                    started_at = descriptor.stat().st_mtime
             except OSError:
                 continue
             if not target.startswith(sessions_root) or not target.endswith(".jsonl"):
@@ -294,7 +301,7 @@ def discover_wsl_sessions() -> list[dict[str, object]]:
         try:
             unresolved.append(
                 (
-                    booted_at + started_ticks / clock_ticks,
+                    started_at,
                     os.readlink(process / "cwd"),
                     int(process.name),
                 )
@@ -352,7 +359,7 @@ def discover_wsl_sessions() -> list[dict[str, object]]:
         session["title"] = short_title(label, str(session["cwd"]), session_id)
         session["process_start"] = process_starts[pid]
     write_manifest(
-        [{**session, "identity_version": 3} for session in found.values()], cache_path,
+        [{**session, "identity_version": 4} for session in found.values()], cache_path,
     )
     return sorted(found.values(), key=lambda session: (str(session["title"]).lower(), str(session["id"])))
 
@@ -937,14 +944,14 @@ def self_test() -> int:
         rollout.write_text(json.dumps(metadata) + "\n", encoding="utf-8")
         other_rollout.write_text(json.dumps(metadata) + "\n", encoding="utf-8")
         assert resumed_session(root, 100.25, "/tmp/work", 42) is None
-        cache = [{"id": session_id, "pid": 42, "process_start": "boot:99", "identity_version": 3}]
+        cache = [{"id": session_id, "pid": 42, "process_start": "boot:99", "identity_version": 4}]
         write_manifest(cache, root / "cache.json")
         cached = load_manifest(root / "cache.json")["sessions"]
         assert cached_session_id(cached, 42, "boot:99") == session_id
         assert cached_session_id(cached, 43, "boot:99") is None
         assert cached_session_id(cached, 42, "boot:100") is None
         assert cached_session_id(cached, 42, "other-boot:99") is None
-        for version in (1, 2):
+        for version in (1, 2, 3):
             assert cached_session_id([{**cache[0], "identity_version": version}], 42, "boot:99") is None
         try:
             load_manifest(Path(directory) / "sessions.json")
@@ -1225,6 +1232,37 @@ def self_test() -> int:
                     raise FileNotFoundError("process exited during FD enumeration")
             with mock.patch.object(Path, "iterdir", vanished_directory):
                 assert discover_wsl_sessions() == []
+
+            anchor = root / ".codex" / "tmp" / "arg0" / "codex-arg0fixture" / ".lock"
+            anchor.parent.mkdir(parents=True)
+            anchor.write_text("", encoding="utf-8")
+            os.utime(anchor, (100, 100))
+            snapshot = root / ".codex" / "shell_snapshots" / f"{session_id}.sh"
+            snapshot.parent.mkdir()
+            snapshot.write_text("# fixture", encoding="utf-8")
+            descriptor = processes[0] / "fd" / "3"
+            native_stat = Path.stat
+            with mock.patch.object(Path, "iterdir", lambda path: iter(
+                [processes[0]] if path == Path("/proc") else [descriptor]
+            )), mock.patch.object(Path, "read_bytes", return_value=b"codex\0"), \
+                    mock.patch.object(Path, "stat", lambda path, *a, **kw:
+                        native_stat(anchor if path == descriptor else path, *a, **kw)), \
+                    mock.patch.object(os, "readlink", side_effect=lambda path:
+                        str(anchor) if path == descriptor else proc_link(path)), \
+                    mock.patch(f"{__name__}.load_manifest", return_value={"sessions": []}):
+                for clock_now in (500, 2000):
+                    with mock.patch.object(time, "time", return_value=clock_now):
+                        # Clock changes must not hide a new snapshot or admit pre-start evidence.
+                        os.utime(snapshot, (99, 99))
+                        with check.assertRaises(SessionDiscoveryError):
+                            discover_wsl_sessions()
+                        os.utime(snapshot, (105, 105))
+                        assert [s["id"] for s in discover_wsl_sessions()] == [session_id]
+                with mock.patch.object(os, "readlink", side_effect=lambda path:
+                        str(root / ".lock") if path == descriptor else proc_link(path)), \
+                        mock.patch.object(time, "time", return_value=2000):
+                    with check.assertRaises(SessionDiscoveryError):
+                        discover_wsl_sessions()
 
     with mock.patch(f"{__name__}.state_lock", nullcontext), \
             mock.patch(f"{__name__}.saved_generation", return_value="test"), \
