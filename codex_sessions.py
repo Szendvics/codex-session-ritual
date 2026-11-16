@@ -276,7 +276,9 @@ def discover_wsl_sessions() -> list[dict[str, object]]:
                 target_path = Path(target)
                 if (target_path.name == ".lock"
                         and target_path.parent.name.startswith("codex-arg0")
-                        and target_path.parent.parent == codex_home / "tmp" / "arg0"):
+                        and target_path.parent.parent in {
+                            codex_home / "tmp" / "arg0", codex_home / "tmp" / "arg0-linux",
+                        }):
                     # Codex creates this at startup; uptime conversion drifts after clock adjustments.
                     started_at = descriptor.stat().st_mtime
             except OSError:
@@ -1233,10 +1235,6 @@ def self_test() -> int:
             with mock.patch.object(Path, "iterdir", vanished_directory):
                 assert discover_wsl_sessions() == []
 
-            anchor = root / ".codex" / "tmp" / "arg0" / "codex-arg0fixture" / ".lock"
-            anchor.parent.mkdir(parents=True)
-            anchor.write_text("", encoding="utf-8")
-            os.utime(anchor, (100, 100))
             snapshot = root / ".codex" / "shell_snapshots" / f"{session_id}.sh"
             snapshot.parent.mkdir()
             snapshot.write_text("# fixture", encoding="utf-8")
@@ -1250,14 +1248,19 @@ def self_test() -> int:
                     mock.patch.object(os, "readlink", side_effect=lambda path:
                         str(anchor) if path == descriptor else proc_link(path)), \
                     mock.patch(f"{__name__}.load_manifest", return_value={"sessions": []}):
-                for clock_now in (500, 2000):
-                    with mock.patch.object(time, "time", return_value=clock_now):
-                        # Clock changes must not hide a new snapshot or admit pre-start evidence.
-                        os.utime(snapshot, (99, 99))
-                        with check.assertRaises(SessionDiscoveryError):
-                            discover_wsl_sessions()
-                        os.utime(snapshot, (105, 105))
-                        assert [s["id"] for s in discover_wsl_sessions()] == [session_id]
+                for anchor_directory in ("arg0", "arg0-linux"):
+                    anchor = root / ".codex" / "tmp" / anchor_directory / "codex-arg0fixture" / ".lock"
+                    anchor.parent.mkdir(parents=True)
+                    anchor.write_text("", encoding="utf-8")
+                    os.utime(anchor, (100, 100))
+                    for clock_now in (500, 2000):
+                        with mock.patch.object(time, "time", return_value=clock_now):
+                            # Clock changes must not hide a new snapshot or admit pre-start evidence.
+                            os.utime(snapshot, (99, 99))
+                            with check.assertRaises(SessionDiscoveryError):
+                                discover_wsl_sessions()
+                            os.utime(snapshot, (105, 105))
+                            assert [s["id"] for s in discover_wsl_sessions()] == [session_id]
                 with mock.patch.object(os, "readlink", side_effect=lambda path:
                         str(root / ".lock") if path == descriptor else proc_link(path)), \
                         mock.patch.object(time, "time", return_value=2000):
