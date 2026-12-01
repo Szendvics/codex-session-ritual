@@ -2,7 +2,7 @@
 
 Save all running interactive Codex CLI sessions from Ubuntu WSL, then restore
 them as tabs in one Windows Terminal window with their saved directories,
-titles, exact session IDs, and YOLO mode when it was active.
+titles, exact session IDs, sandbox and approval settings.
 
 Fixed requirements:
 
@@ -84,6 +84,14 @@ inside it. The ritual deliberately does not disable or modify the daemon.
 
 After Codex exits, its WSL tab stays open. The exact resume command is saved in
 Bash history, so Up then Enter restarts the session in the same mode.
+
+`saveSessions` and autosave record each session's sandbox, approval policy,
+and reviewer. Restore passes them explicitly, including automatic review in
+Approve for me. Named custom permissions profiles are loaded from the local
+Codex configuration. Legacy YOLO saves reopen with full access and approvals
+set to never using the current CLI options. Other legacy saves recover their
+settings from Codex history. If the settings cannot be recovered, restore
+reports which session needs a fresh save.
 
 All three commands print numbered, colored session cards. `findSessions`
 searches user and assistant messages in both older and current transcript
